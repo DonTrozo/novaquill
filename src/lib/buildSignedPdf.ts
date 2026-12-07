@@ -1,7 +1,7 @@
 import { PDFDocument, StandardFonts, degrees, rgb, LineCapStyle } from "pdf-lib";
 import { pagePlacement, signaturePlacement, type ViewportSize } from "./pdfPlacement";
 import { inkPath, type InkStroke } from "./documentInk";
-import { layoutText } from "./textLayout";
+import { layoutText, isParagraph, paragraphLines } from "./textLayout";
 import type { TextElement } from "../components/DocumentFillLayer";
 
 export async function buildSignedPdf({ pdfBytes, sigDataUrl, page, x, y, width, signatureHeight, rotation, textElements, pdfViewportSize, pdfViewportSizes, inkStrokes = [] }: {
@@ -43,6 +43,18 @@ export async function buildSignedPdf({ pdfBytes, sigDataUrl, page, x, y, width, 
         return;
       }
       if (!text.trim()) return;
+      if (isParagraph(item)) {
+        const paragraph = paragraphLines(item);
+        if (paragraph.height > item.height + 0.01) throw new Error("Text paragraph exceeds the available page space.");
+        paragraph.lines.forEach((line, index) => {
+          if (!line.trim()) return;
+          target.drawText(line, {
+            ...map.point(item.x + paragraph.padding, item.y + paragraph.baseline + index * paragraph.lineHeight),
+            size: layout.size * map.sy, rotate: degrees(map.angle), font, color: rgb(0, 0, 0),
+          });
+        });
+        return;
+      }
       const baseline = map.point(item.x + layout.padding, item.y + layout.baseline);
       target.drawText(text, {
         ...baseline,

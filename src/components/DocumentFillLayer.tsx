@@ -3,7 +3,7 @@
 import { useLanguage } from "@/context/LanguageContext";
 
 import Image from "next/image";
-import { layoutText, cssFont, nativeInputBox, type TextGeometry } from "@/lib/textLayout";
+import { layoutText, cssFont, nativeInputBox, isParagraph, paragraphLines, type TextGeometry } from "@/lib/textLayout";
 import type { DetectedField } from "@/lib/pdfFields";
 import { type MouseEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -111,7 +111,15 @@ export default function DocumentFillLayer({
 
   const updateText = (id: string, updates: Partial<TextElement>) => {
     const target = textElements.find((item) => item.id === id);
-    onTextElementsChange(textElements.map((item) => (item.id === id || ((updates.text !== undefined || updates.fontSize !== undefined) && target?.fieldName && item.fieldName === target.fieldName) ? { ...item, ...updates } : item)));
+    onTextElementsChange(textElements.map((item) => {
+      if (!(item.id === id || ((updates.text !== undefined || updates.fontSize !== undefined) && target?.fieldName && item.fieldName === target.fieldName))) return item;
+      const next = { ...item, ...updates };
+      if (isParagraph(next)) {
+        next.height = Math.min(pdfSize.height, Math.max(next.height, paragraphLines(next).height));
+        next.y = Math.max(0, Math.min(next.y, pdfSize.height - next.height));
+      }
+      return next;
+    }));
   };
 
   const beginDrag = (
@@ -155,8 +163,8 @@ export default function DocumentFillLayer({
     if (!dragState.id) return;
     if (dragState.kind === "resize") {
       updateText(dragState.id, {
-        width: clamp(dragState.startWidth + dx, MIN_TEXT_WIDTH, pdfSize.width - dragState.startX),
-        height: clamp(dragState.startHeight + dy, MIN_TEXT_HEIGHT, pdfSize.height - dragState.startY),
+        width: clamp(dragState.startWidth + dx, Math.min(MIN_TEXT_WIDTH * scale, pdfSize.width - dragState.startX), pdfSize.width - dragState.startX),
+        height: clamp(dragState.startHeight + dy, Math.min(MIN_TEXT_HEIGHT * scale, pdfSize.height - dragState.startY), pdfSize.height - dragState.startY),
       });
     } else {
       const item = textElements.find((item) => item.id === dragState.id);
@@ -291,7 +299,7 @@ export default function DocumentFillLayer({
                       y,
                     });
                   }}
-                >{t("↔ Move")}</button>{t("Size")}<TextFontSize value={layout.size / scale} label={t("Text font size in points")} onChange={(points) => updateText(item.id, { fontSize: points * scale, preferredFontSize: points * scale })} />
+                >{t("↔ Move")}</button>{t("Size")}<TextFontSize value={layout.size / scale} label={t("Text font size in points")} onChange={(points) => updateText(item.id, { fontSize: points * scale, preferredFontSize: points * scale, autoFit: false })} />
                 pt
                 <button type="button" aria-label={t("Delete text")}
                   className="min-h-10 rounded border border-red-700 bg-white px-2 text-red-700"
@@ -409,7 +417,7 @@ function PositionedTextInput({ item, editing, scrollMode, label, placeholder, on
   item: TextElement; editing: boolean; scrollMode: boolean; label: string; placeholder: string;
   onChange: (text: string) => void; onEdit: () => void; onBlur: (target: HTMLElement | null) => void;
 }) {
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const layout = layoutText(item);
   const [metrics, setMetrics] = useState<{ ascent: number; descent: number } | null>(null);
   useLayoutEffect(() => {
@@ -426,7 +434,18 @@ function PositionedTextInput({ item, editing, scrollMode, label, placeholder, on
     else input.current?.blur();
   }, [editing]);
   const box = nativeInputBox(layout, metrics);
-  return <input ref={input} value={item.text} readOnly={!editing} aria-label={label}
+  if (isParagraph(item)) return <textarea ref={(node) => { input.current = node; }} value={item.text} readOnly={!editing} aria-label={label}
+    onChange={(event) => onChange(event.target.value)}
+    data-navigation-surface={scrollMode ? "true" : undefined}
+    onPointerDown={(event) => { if (!scrollMode) event.stopPropagation(); }}
+    onClick={(event) => { event.stopPropagation(); onEdit(); }}
+    onFocus={() => { if (!scrollMode) onEdit(); }}
+    onBlur={(event) => onBlur(event.relatedTarget as HTMLElement | null)}
+    onKeyDown={(event) => { if (event.key === "Escape") event.currentTarget.blur(); }}
+    placeholder={editing ? placeholder : undefined}
+    className="absolute inset-0 h-full w-full resize-none border-0 bg-transparent text-black outline-none"
+    style={{ ...cssFont(item.fontName), padding: paragraphLines(item).padding, margin: 0, boxSizing: "border-box", fontSize: layout.size, lineHeight: `${paragraphLines(item).lineHeight}px`, fontKerning: "none", overflowWrap: "anywhere", color: "#000000", WebkitTextFillColor: "#000000", caretColor: editing ? "#000000" : "transparent", colorScheme: "light", textSizeAdjust: "none", borderRadius: 0 }} />;
+  return <input ref={(node) => { input.current = node; }} value={item.text} readOnly={!editing} aria-label={label}
     onChange={(event) => onChange(event.target.value)}
     data-navigation-surface={scrollMode ? "true" : undefined}
     onPointerDown={(event) => { if (!scrollMode) event.stopPropagation(); }}
@@ -448,7 +467,7 @@ function TextFontSize({ value, label, onChange }: { value: number; label: string
     className="w-20 rounded border border-gray-400 bg-white px-2 py-1 text-base text-black focus:border-[color:var(--color-accent)]"
     style={{ colorScheme: "light" }} value={draft ?? Number(value.toFixed(2))}
     onFocus={() => setDraft(String(Number(value.toFixed(2))))}
-    onChange={(event) => { setDraft(event.target.value); const number = event.target.valueAsNumber; if (Number.isFinite(number) && number >= 1 && number <= 144) onChange(number); }}
-    onBlur={() => { const number = Number(draft); if (draft && Number.isFinite(number)) onChange(clamp(number, 1, 144)); setDraft(null); }}
-    onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />;
+    onChange={(event) => setDraft(event.target.value)}
+    onBlur={(event) => { const number = event.currentTarget.valueAsNumber; if (Number.isFinite(number)) onChange(clamp(number, 1, 144)); setDraft(null); }}
+    onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); event.currentTarget.blur(); } }} />;
 }

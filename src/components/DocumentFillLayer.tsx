@@ -309,6 +309,10 @@ export default function DocumentFillLayer({
                   }}
                 >{t("↔ Move")}</button>{t("Size")}<TextFontSize value={layout.size / scale} label={t("Text font size in points")} onChange={(points) => updateText(item.id, { fontSize: points * scale, preferredFontSize: points * scale, autoFit: false })} />
                 pt
+                <button type="button" aria-label={t("Resize text from toolbar")} title={t("Drag to resize text box")}
+                  className="min-h-11 cursor-se-resize touch-none select-none rounded border border-gray-400 bg-white px-2 text-black"
+                  onPointerDown={(event) => beginDrag(event, { target: "text", id: item.id, kind: "resize", startX: item.x, startY: item.y, startWidth: item.width, startHeight: item.height })}
+                  onClick={(event) => event.stopPropagation()}>{t("Resize")} ↘</button>
                 {!isParagraph(item) && <button type="button" className="min-h-10 rounded border border-gray-400 bg-white px-2 text-black"
                   onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
                   onClick={(event) => { event.stopPropagation(); updateText(item.id, { multiline: true, autoFit: false, fontSize: layout.size, preferredFontSize: layout.size, baseline: undefined, ...(item.fieldName ? { sourceFieldName: item.fieldName, fieldName: undefined } : {}) }); setEditingText(item.id); }}>{t("Paragraph")}</button>}

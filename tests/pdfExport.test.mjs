@@ -314,3 +314,18 @@ test('lighter repeated initials export as vector strokes on all twelve pages, in
     }
   } finally { await task.destroy(); }
 });
+
+test('a resized detected field exports a wrapped paragraph instead of the original widget value', async () => {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([600, 800]);
+  const field = pdf.getForm().createTextField('Comments');
+  field.addToPage(page, { x: 60, y: 650, width: 200, height: 24 });
+  field.setText('Old widget value');
+  const text = 'First paragraph contains enough words to wrap across several lines.\nSecond paragraph remains visible.';
+  const out = await buildSignedPdf({ pdfBytes: await pdf.save(), sigDataUrl: null, page: 1, x: 0, y: 0, width: 200, signatureHeight: 80, rotation: 0,
+    textElements: [{ id: 'field-1-comments', detectedFieldId: 'comments', sourceFieldName: 'Comments', multiline: true, autoFit: false, page: 1, x: 60, y: 126, width: 180, height: 160, fontSize: 12, padding: 2, text }], pdfViewportSizes: { 1: { width: 600, height: 800 } } });
+  const extracted = spawnSync('pdftotext', ['-', '-'], { input: Buffer.from(out), encoding: 'utf8' });
+  assert.equal(extracted.status, 0);
+  assert.match(extracted.stdout.replace(/\s+/g, ' '), /First paragraph contains enough words to wrap across several lines\. Second paragraph remains visible\./);
+  assert.doesNotMatch(extracted.stdout, /Old widget value/);
+});

@@ -54,6 +54,7 @@ export default function DocumentFillLayer({
   scale = 1,
   page,
   activeTool,
+  signingActive = false,
   sigDataUrl,
   signaturePlaced,
   signaturePosition,
@@ -74,6 +75,7 @@ export default function DocumentFillLayer({
   scale?: number;
   page: number;
   activeTool: EditorTool;
+  signingActive?: boolean;
   sigDataUrl: string | null;
   signaturePlaced: boolean;
   signaturePosition: Point;
@@ -104,7 +106,8 @@ export default function DocumentFillLayer({
 
   const pageTextElements = textElements.filter((item) => item.page === page);
   const placementMode = activeTool !== "select";
-  const canEditSelection = activeTool === "select" || activeTool === "text";
+  const canEditSelection = !signingActive && (activeTool === "select" || activeTool === "text");
+  useEffect(() => { if (signingActive) { setSelected(null); setEditingText(null); } }, [signingActive]);
   const pointerStart = useRef<{ x: number; y: number } | null>(null);
   const scrolled = useRef(false);
   const moveRemembered = useRef(false);
@@ -222,7 +225,7 @@ export default function DocumentFillLayer({
 
   return (
     <div
-      className={`absolute inset-0 ${placementMode ? "cursor-crosshair" : ""}`}
+      className={`absolute inset-0 ${signingActive ? "pointer-events-none z-10" : placementMode ? "cursor-crosshair" : ""}`}
       style={{ width: pdfSize.width, height: pdfSize.height }}
       data-navigation-surface={!placementMode ? "true" : undefined}
       onPointerMove={handlePointerMove}
@@ -251,7 +254,7 @@ export default function DocumentFillLayer({
       )}
 
       {pageTextElements.map((item) => {
-        const isSelected = selected?.kind === "text" && selected.id === item.id;
+        const isSelected = !signingActive && selected?.kind === "text" && selected.id === item.id;
         const layout = layoutText(item);
         const isEditing = editingText === item.id;
         return (
@@ -268,7 +271,7 @@ export default function DocumentFillLayer({
             }}
           >
             <div className="h-full w-full">
-              <PositionedTextInput item={item} editing={isEditing && activeTool !== "select"} scrollMode={activeTool === "select"}
+              <PositionedTextInput item={item} editing={!signingActive && isEditing && activeTool !== "select"} scrollMode={activeTool === "select"}
                 label={t("Document text on page {page}", { page: item.page })} placeholder={t("Enter text")}
                 onChange={(text) => updateText(item.id, { text })}
                 onEdit={() => { if (scrolled.current) return; setSelected({ kind: "text", id: item.id }); setEditingText(activeTool === "select" ? null : item.id); }}
@@ -390,7 +393,7 @@ export default function DocumentFillLayer({
               unoptimized
             />
           </div>
-          {selected?.kind === "signature" && !placementMode && (
+          {!signingActive && selected?.kind === "signature" && !placementMode && (
             <button type="button" aria-label={t("Rotate signature freely")} title={t("Drag to rotate freely")}
               style={{ top: signaturePosition.y >= 56 ? -56 : signatureSize.height + 12 }}
               className="absolute left-1/2 grid h-11 w-11 -translate-x-1/2 touch-none cursor-grab place-items-center rounded-full border border-[color:var(--color-accent)] bg-background text-xl text-foreground shadow"
@@ -407,7 +410,7 @@ export default function DocumentFillLayer({
                 onSignatureRotationChange(((signatureRotation + (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 10 : 1)) % 360 + 360) % 360);
               }}>↻</button>
           )}
-          {selected?.kind === "signature" && !placementMode && (
+          {!signingActive && selected?.kind === "signature" && !placementMode && (
             <div
               aria-label={t("Resize signature")}
               className="absolute -bottom-4 -right-4 h-9 w-9 cursor-se-resize touch-none rounded-full border border-[color:var(--color-accent)] bg-background shadow"

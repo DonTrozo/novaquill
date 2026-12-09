@@ -114,7 +114,7 @@ export default function DocumentFillLayer({
     onTextElementsChange(textElements.map((item) => {
       if (!(item.id === id || ((updates.text !== undefined || updates.fontSize !== undefined) && target?.fieldName && item.fieldName === target.fieldName))) return item;
       const next = { ...item, ...updates };
-      if (isParagraph(next)) {
+      if (item.id === id && isParagraph(next)) {
         next.height = Math.min(pdfSize.height, Math.max(next.height, paragraphLines(next).height));
         next.y = Math.max(0, Math.min(next.y, pdfSize.height - next.height));
       }
@@ -129,6 +129,7 @@ export default function DocumentFillLayer({
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
+    if (state.target === "text") setSelected({ kind: "text", id: state.id });
     moveRemembered.current = false;
     setDragState({ ...state, startClientX: event.clientX, startClientY: event.clientY });
   };
@@ -162,9 +163,16 @@ export default function DocumentFillLayer({
 
     if (!dragState.id) return;
     if (dragState.kind === "resize") {
-      updateText(dragState.id, {
-        width: clamp(dragState.startWidth + dx, Math.min(MIN_TEXT_WIDTH * scale, pdfSize.width - dragState.startX), pdfSize.width - dragState.startX),
-        height: clamp(dragState.startHeight + dy, Math.min(MIN_TEXT_HEIGHT * scale, pdfSize.height - dragState.startY), pdfSize.height - dragState.startY),
+      const item = textElements.find((entry) => entry.id === dragState.id);
+      if (!item) return;
+      const size = layoutText(item).size;
+      const maxWidth = Math.max(1, pdfSize.width - dragState.startX);
+      const maxHeight = Math.max(1, pdfSize.height - dragState.startY);
+      updateText(item.id, {
+        ...((item.fieldName || item.detectedFieldId) ? { sourceFieldName: item.fieldName ?? item.sourceFieldName, fieldName: undefined, baseline: undefined, multiline: true } : {}),
+        fontSize: size, preferredFontSize: size, autoFit: false,
+        width: clamp(dragState.startWidth + dx, Math.min(MIN_TEXT_WIDTH * scale, maxWidth), maxWidth),
+        height: clamp(dragState.startHeight + dy, Math.min(MIN_TEXT_HEIGHT * scale, maxHeight), maxHeight),
       });
     } else {
       const item = textElements.find((item) => item.id === dragState.id);
@@ -264,7 +272,7 @@ export default function DocumentFillLayer({
                 label={t("Document text on page {page}", { page: item.page })} placeholder={t("Enter text")}
                 onChange={(text) => updateText(item.id, { text })}
                 onEdit={() => { if (scrolled.current) return; setSelected({ kind: "text", id: item.id }); setEditingText(activeTool === "select" ? null : item.id); }}
-                onBlur={(target) => { setEditingText(null); if (!target?.closest("[data-text-item]")) setSelected(null); }} />
+                onBlur={() => { setEditingText(null); }} />
 
             </div>
             {isSelected && canEditSelection && (
@@ -301,6 +309,9 @@ export default function DocumentFillLayer({
                   }}
                 >{t("↔ Move")}</button>{t("Size")}<TextFontSize value={layout.size / scale} label={t("Text font size in points")} onChange={(points) => updateText(item.id, { fontSize: points * scale, preferredFontSize: points * scale, autoFit: false })} />
                 pt
+                {!isParagraph(item) && <button type="button" className="min-h-10 rounded border border-gray-400 bg-white px-2 text-black"
+                  onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
+                  onClick={(event) => { event.stopPropagation(); updateText(item.id, { multiline: true, autoFit: false, fontSize: layout.size, preferredFontSize: layout.size, baseline: undefined, ...(item.fieldName ? { sourceFieldName: item.fieldName, fieldName: undefined } : {}) }); setEditingText(item.id); }}>{t("Paragraph")}</button>}
                 <button type="button" aria-label={t("Delete text")}
                   className="min-h-10 rounded border border-red-700 bg-white px-2 text-red-700"
                   onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
@@ -311,10 +322,13 @@ export default function DocumentFillLayer({
                   }}>{t("Delete")}</button>
               </div>
             )}
-            {isSelected && canEditSelection && !item.fieldName && !item.detectedFieldId && (
-              <div
+            {isSelected && canEditSelection && (
+              <button
+                type="button"
                 aria-label={t("Resize text")}
-                className="absolute -bottom-3 -right-3 grid h-6 w-6 cursor-se-resize touch-none place-items-center"
+                title={t("Drag to resize text box")}
+                className="absolute bottom-0 right-0 z-40 grid h-11 w-11 translate-x-1/4 translate-y-1/4 cursor-se-resize touch-none select-none place-items-center rounded-full border border-[color:var(--color-accent)] bg-white text-lg text-black shadow"
+                onClick={(event) => event.stopPropagation()}
                 onPointerDown={(event) =>
                   beginDrag(event, {
                     target: "text",
@@ -326,7 +340,7 @@ export default function DocumentFillLayer({
                     startHeight: item.height,
                   })
                 }
-              ><span className="pointer-events-none h-2.5 w-2.5 border border-[color:var(--color-accent)] bg-white" /></div>
+              ><span className="pointer-events-none" aria-hidden="true">↘</span></button>
             )}
           </div>
         );
@@ -428,11 +442,11 @@ function PositionedTextInput({ item, editing, scrollMode, label, placeholder, on
     context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     const measured = context.measureText("Hg");
     setMetrics({ ascent: measured.fontBoundingBoxAscent, descent: measured.fontBoundingBoxDescent });
-  }, [layout.size, item.fontName]);
+  }, [layout.size, item.fontName, item.multiline]);
   useEffect(() => {
     if (editing) input.current?.focus({ preventScroll: true });
     else input.current?.blur();
-  }, [editing]);
+  }, [editing, item.multiline]);
   const box = nativeInputBox(layout, metrics);
   if (isParagraph(item)) return <textarea ref={(node) => { input.current = node; }} value={item.text} readOnly={!editing} aria-label={label}
     onChange={(event) => onChange(event.target.value)}

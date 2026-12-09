@@ -2,7 +2,7 @@
 
 import { useLanguage } from "@/context/LanguageContext";
 
-import { useCallback, useEffect, useRef, type PointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent } from "react";
 import { inkBounds, inkPath, smoothInk, type InkPoint, type InkStroke } from "@/lib/documentInk";
 
 export function paintInk(context: CanvasRenderingContext2D, stroke: InkStroke) {
@@ -44,6 +44,9 @@ export default function DocumentInkLayer({ size, scale, page, enabled, strokes, 
   const draftRef = useRef<InkStroke | null>(null);
   const pointerRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
+  // Completed strokes stay visible until the parent acknowledges them in its committed props.
+  const pendingRef = useRef<InkStroke[]>([]);
+  const committedRef = useRef({ strokes, page, scale });
 
   const paint = useCallback(() => {
     const canvas = canvasRef.current;
@@ -51,20 +54,27 @@ export default function DocumentInkLayer({ size, scale, page, enabled, strokes, 
     const context = canvas.getContext("2d");
     if (!context) return;
     context.clearRect(0, 0, canvas.width, canvas.height);
+    const { strokes, page, scale } = committedRef.current;
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     context.save(); context.scale(ratio * scale, ratio * scale);
     strokes.filter((stroke) => stroke.page === page).forEach((stroke) => paintInk(context, stroke));
+    pendingRef.current.filter((stroke) => stroke.page === page && !strokes.some((saved) => saved.points === stroke.points)).forEach((stroke) => paintInk(context, stroke));
     if (draftRef.current) paintInk(context, draftRef.current);
     context.restore();
-  }, [strokes, page, scale]);
+  }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    committedRef.current = { strokes, page, scale };
+    pendingRef.current = pendingRef.current.filter((stroke) => !strokes.some((saved) => saved.points === stroke.points));
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.ceil(size.width * ratio); canvas.height = Math.ceil(size.height * ratio);
+    const width = Math.ceil(size.width * ratio), height = Math.ceil(size.height * ratio);
+    // Setting canvas dimensions clears the backing store, even if unchanged.
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
     paint();
-  }, [size.width, size.height, paint]);
+  }, [size.width, size.height, strokes, page, scale, enabled, paint]);
   useEffect(() => () => { if (frameRef.current !== null) cancelAnimationFrame(frameRef.current); }, []);
 
   const coordinates = (event: PointerEvent<HTMLCanvasElement>): InkPoint => {
@@ -98,13 +108,16 @@ export default function DocumentInkLayer({ size, scale, page, enabled, strokes, 
       if (Math.hypot(end.x - last.x, end.y - last.y) > 0.25) stroke.points.push(end);
     }
     stroke.points = smoothInk(stroke.points, 0.9);
+    pendingRef.current.push(stroke);
     draftRef.current = null; pointerRef.current = null;
+    if (frameRef.current !== null) { cancelAnimationFrame(frameRef.current); frameRef.current = null; }
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    onStroke(stroke); onDrawingChange(false); paint();
+    paint();
+    onStroke(stroke); onDrawingChange(false);
   };
 
   return <canvas ref={canvasRef} aria-label={enabled ? t("Draw your signature directly on this PDF page") : t("Signature ink on PDF page")} role="img"
     className={`absolute left-0 top-0 ${enabled ? "z-30 cursor-crosshair touch-none" : "pointer-events-none z-20"}`}
     style={{ width: size.width, height: size.height }}
-    onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} />;
+    onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} />;
 }

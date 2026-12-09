@@ -2,7 +2,7 @@ import { StandardFontEmbedder, StandardFonts } from "pdf-lib";
 
 export type TextGeometry = {
   text: string; width: number; height: number; fontSize: number;
-  fontName?: string; preferredFontSize?: number; autoFit?: boolean; padding?: number; baseline?: number;
+  fontName?: string; preferredFontSize?: number; autoFit?: boolean; padding?: number; baseline?: number; multiline?: boolean;
 };
 
 export function matchingFont(name = "", bold = false, italic = false): string {
@@ -27,8 +27,45 @@ export function cssFont(name?: string) {
   };
 }
 
+// Existing free text boxes also gain paragraph support.
+export function isParagraph(item: TextGeometry & { id?: string; detectedFieldId?: string; fieldName?: string }) {
+  return item.multiline ?? (Boolean(item.id?.startsWith("text-")) && !item.detectedFieldId && !item.fieldName);
+}
+
+export function paragraphLines(item: TextGeometry) {
+  const font = textFont(item.fontName);
+  const padding = item.padding ?? 2;
+  const available = Math.max(1, item.width - 2 * padding);
+  const size = item.fontSize;
+  const measure = (value: string) => {
+    try { return Array.from(value).reduce((sum, char) => sum + font.widthOfTextAtSize(char, size), 0); }
+    catch { return Array.from(value).length * size * 0.65; }
+  };
+  const lines: string[] = [];
+  for (const paragraph of item.text.replace(/\r\n?/g, "\n").split("\n")) {
+    let line = "";
+    for (const word of paragraph.match(/\S+|[^\S\n]+/g) ?? []) {
+      if (line && !/^\s+$/.test(word) && measure(line + word) > available) {
+        lines.push(line.trimEnd()); line = "";
+      }
+      for (const char of word) {
+        if (line && measure(line + char) > available) {
+          lines.push(line.trimEnd()); line = "";
+          if (/\s/.test(char)) continue;
+        }
+        line += char;
+      }
+    }
+    lines.push(line.trimEnd());
+  }
+  const lineHeight = size * 1.4;
+  const ascent = Number(font.font.Ascender ?? font.font.FontBBox[3]) / 1000;
+  return { lines, lineHeight, baseline: padding + size * ascent + (lineHeight - size) / 2,
+    height: padding * 2 + lines.length * lineHeight, padding };
+}
+
 // The same metrics determine fit, baseline and alignment on screen and in the PDF.
-export function layoutText(item: TextGeometry) {
+export function layoutText(item: TextGeometry & { id?: string; detectedFieldId?: string; fieldName?: string }) {
   const font = textFont(item.fontName);
   const padding = item.padding ?? (item.autoFit ? Math.min(item.height * 0.1, 2) : 8);
   const preferred = item.preferredFontSize ?? item.fontSize;
@@ -38,8 +75,8 @@ export function layoutText(item: TextGeometry) {
   catch { unitWidth = Array.from(item.text).length * 0.65; }
   const ascent = Number(font.font.Ascender ?? font.font.FontBBox[3]) / 1000;
   const descent = Number(font.font.Descender ?? font.font.FontBBox[1]) / 1000;
-  const size = item.autoFit ? Math.max(0.01, Math.min(preferred, Math.max(0.01, item.width - padding * 2) / (unitWidth || 1), Math.max(0.01, item.height - padding * 2) / (ascent - descent))) : item.fontSize;
-  const baseline = item.baseline ?? (item.autoFit ? (item.height - (ascent - descent) * size) / 2 + ascent * size : item.height / 2 + size * 0.35);
+  const size = item.autoFit && !isParagraph(item) ? Math.max(0.01, Math.min(preferred, Math.max(0.01, item.width - padding * 2) / (unitWidth || 1), Math.max(0.01, item.height - padding * 2) / (ascent - descent))) : item.fontSize;
+  const baseline = isParagraph(item) ? paragraphLines(item).baseline : item.baseline ?? (item.autoFit ? (item.height - (ascent - descent) * size) / 2 + ascent * size : item.height / 2 + size * 0.35);
   return { size, padding, baseline, textWidth: unitWidth * size, fontName: font.fontName };
 }
 

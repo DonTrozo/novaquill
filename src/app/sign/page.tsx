@@ -17,7 +17,7 @@ import { scaleText } from "@/lib/textLayout";
 import { recordEdit, type EditHistory } from "@/lib/editHistory";
 import type { DetectedField } from "@/lib/pdfFields";
 import DocumentFillLayer, { type EditorTool, type TextElement } from "@/components/DocumentFillLayer";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { useUpload } from "@/context/UploadContext";
 import Finalizer from "./Finalizer";
@@ -83,6 +83,7 @@ function SigningEditor() {
   const [scale, setScale] = useState(draft?.scale ?? INITIAL_SCALE);
   const [inkStrokes, setInkStrokes] = useState<InkStroke[]>(draft?.inkStrokes ?? []);
   const panRef = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null);
+  const [redoInk, setRedoInk] = useState<InkStroke[]>([]);
   const [inkColor, setInkColor] = useState("#111111");
   const [inkWidth, setInkWidth] = useState(2);
   const [drawing, setDrawing] = useState(false);
@@ -118,7 +119,7 @@ function SigningEditor() {
   const [detectedFields, setDetectedFields] = useState<DetectedField[]>([]);
   const [selectedInk, setSelectedInk] = useState<string | null>(null);
   const [placingInitials, setPlacingInitials] = useState(false);
-  const [repeatNotice, setRepeatNotice] = useState(false);
+  const [repeatUndo, setRepeatUndo] = useState<{ before: InkStroke[]; after: InkStroke[] } | null>(null);
   const inkGroupRef = useRef<string | null>(null);
   // History stores coordinates at the scale at which each edit was made.
   const snapshot = { textElements, inkStrokes, sigDataUrl, signaturePlaced, signaturePage, pos, signatureSize, signatureRotation, signaturePixelWidth, scale, page };
@@ -136,7 +137,7 @@ function SigningEditor() {
     window.addEventListener("pointercancel", end);
     return () => { window.removeEventListener("pointerdown", start, true); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end); };
   }, []);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const before = previous.current;
     previous.current = snapshot;
     if (restoring.current) { restoring.current = false; return; }
@@ -162,7 +163,8 @@ function SigningEditor() {
     setSignatureRotation(entry.signatureRotation);
     setSignaturePixelWidth(entry.signaturePixelWidth);
     setSelectedInk(null);
-    setRepeatNotice(false);
+    setRepeatUndo(null);
+    setRedoInk([]);
     setSaveInkMessage(null);
     if (entry.page !== page) { setPdfReady(false); setPage(entry.page); }
   };
@@ -185,6 +187,7 @@ function SigningEditor() {
   const changeCompletedInkWidth = (width: number) => {
     if (!editableInkGroup) return;
     setInkStrokes((current) => setInkGroupWidth(current, editableInkGroup, page, width));
+    setRedoInk([]);
   };
   const placeInitialsOnAllPages = async () => {
     if (!editableInkGroup || !file || placingInitials) return;
@@ -199,14 +202,16 @@ function SigningEditor() {
       });
       const after = repeatInkGroup(before, editableInkGroup, page, pages);
       setInkStrokes((current) => current === before ? after : current);
-      setRepeatNotice(true);
-      } catch (error) {
+      setRepeatUndo({ before, after });
+      setRedoInk([]);
+    } catch (error) {
       setSaveInkMessage(error instanceof Error ? error.message : "Could not place initials on all pages. Please try again.");
     } finally { setPlacingInitials(false); }
   };
   const deleteDrawnSignature = () => {
     if (!editableInkGroup) return;
     setInkStrokes((current) => current.filter((stroke) => stroke.page !== page || inkGroupId(stroke) !== editableInkGroup));
+    setRedoInk([]);
     setSelectedInk(null);
     setSaveInkMessage(null);
   };
@@ -215,6 +220,7 @@ function SigningEditor() {
     const next = rotateInkGroup(inkStrokes, editableInkGroup, page, angle, { width: pdfSize.width / scale, height: pdfSize.height / scale });
     if (next === inkStrokes) { setSaveInkMessage("Make this signature smaller before rotating it so it fits on the page."); return; }
     setInkStrokes(next);
+    setRedoInk([]);
     setSaveInkMessage(null);
   };
   const preserveForSignIn = async () => {
@@ -268,6 +274,18 @@ function SigningEditor() {
     if (pdfSize && viewerContainerRef.current) changeScale((viewerContainerRef.current.clientWidth - 26) * scale / pdfSize.width);
   };
 
+  const undoInk = () => {
+    const index = inkStrokes.findLastIndex((stroke) => stroke.page === page);
+    if (index < 0) return;
+    setRedoInk((current) => [...current, inkStrokes[index]!]);
+    setInkStrokes((current) => current.filter((_, i) => i !== index));
+  };
+  const redoLastInk = () => {
+    const index = redoInk.findLastIndex((stroke) => stroke.page === page);
+    if (index < 0) return;
+    setInkStrokes((current) => [...current, redoInk[index]!]);
+    setRedoInk((current) => current.filter((_, i) => i !== index));
+  };
   const saveDocumentInk = async () => {
     if (!editableInkGroup) return;
     setSavingInk(true); setSaveInkMessage(null);
@@ -438,6 +456,7 @@ function SigningEditor() {
           <button type="button" onClick={redoEdit} disabled={drawing || placingInitials || !pdfReady || history.future.length === 0} aria-label={t("Redo")} className="rounded-md border px-3 py-2 text-sm disabled:opacity-40">{t("Redo")}</button>
           {activeTool !== "draw" && <button type="button" onClick={() => { setSignatureLibraryOpen((open) => !open); if (toolsRef.current) toolsRef.current.open = false; }} disabled={drawing}
             aria-expanded={signatureLibraryOpen} aria-controls="signature-library" className="rounded-md border px-3 py-2 text-sm">{t("Saved signatures")}</button>}
+          {activeTool === "draw" && inkStrokes.some((stroke) => stroke.page === page) && <button type="button" onClick={undoInk} disabled={drawing} className="px-2 py-2 text-sm underline">{t("Undo")}</button>}
       <details ref={toolsRef} onToggle={(event) => { if (event.currentTarget.open) setSignatureLibraryOpen(false); }}>
         <summary className="list-none cursor-pointer rounded-md border px-3 py-2 text-sm [&::-webkit-details-marker]:hidden">{t("More tools")}</summary>
         <div className="absolute inset-x-0 top-full z-50 mt-1 space-y-3 overflow-auto rounded-lg border border-foreground/15 bg-background p-3 shadow-lg" style={{ maxHeight: panelMaxHeight }}>
@@ -448,8 +467,10 @@ function SigningEditor() {
             <label className="flex items-center gap-2">{t("Pen width")}{" "}<input type="range" min="1" max="6" step="0.5" value={inkWidth} disabled={drawing} aria-label={t("Drawing pen width")} onChange={(e) => setInkWidth(Number(e.target.value))} /></label>
           </div></details>
           {inkStrokes.some((stroke) => stroke.page === page) && <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => { setInkStrokes((current) => current.filter((stroke) => stroke.page !== page)); }} disabled={drawing} className="rounded border px-3 py-2 text-sm">{t("Delete all drawn signatures on this page")}</button>
+            <button type="button" onClick={undoInk} disabled={drawing} className="rounded border px-3 py-2 text-sm">{t("Undo stroke")}</button>
+            <button type="button" onClick={() => { setInkStrokes((current) => current.filter((stroke) => stroke.page !== page)); setRedoInk([]); }} disabled={drawing} className="rounded border px-3 py-2 text-sm">{t("Delete all drawn signatures on this page")}</button>
           </div>}
+          {redoInk.some((stroke) => stroke.page === page) && <button type="button" onClick={redoLastInk} disabled={drawing} className="rounded border px-3 py-2 text-sm">{t("Redo stroke")}</button>}
           {saveInkMessage && <p role="status" className="text-sm">{t(saveInkMessage)}</p>}
           {sigDataUrl && !signaturePlaced && <p className="text-sm">{t("Tap the document to place your chosen signature.")}</p>}
           {sigDataUrl && signaturePlaced && <div className="flex flex-wrap gap-2">
@@ -487,7 +508,10 @@ function SigningEditor() {
             className="min-h-10 rounded-md border border-foreground/30 px-3 py-2 text-sm disabled:opacity-50">{savingInk ? t("Saving…") : isSignedIn ? t("Save signature for next time") : t("Sign in to save signature")}</button>
           {saveInkMessage && <span role="status" className="text-xs text-foreground/70">{t(saveInkMessage)}</span>}
         </div>}
-        {repeatNotice && <p role="status" className="mt-2 text-sm">{t("Initials placed on all pages.")}</p>}
+        {repeatUndo && inkStrokes === repeatUndo.after && <div className="mt-2 flex flex-wrap items-center gap-2 text-sm" role="status">
+          <span>{t("Initials placed on all pages.")}</span>
+          <button type="button" onClick={() => { setInkStrokes(repeatUndo.before); setRepeatUndo(null); setRedoInk([]); }} className="underline">{t("Undo placement on all pages")}</button>
+        </div>}
         <p data-editor-help className="mt-2 text-xs text-foreground/60" role="status">{activeTool === "draw" ? t("Draw your signature. ShapeAssist is automatic. Tap Done signing, then move, resize or freely rotate your signature.") : activeTool === "select" ? t("Scroll or pinch to navigate. Choose Type to fill a field or add text.") : activeTool === "text" ? t("Tap a highlighted field to fill it, or tap anywhere to add text.") : t("Tap the document to add {tool}.", { tool: t(TOOL_LABELS[activeTool]).toLowerCase() })}</p>
       <section hidden={!signatureLibraryOpen} id="signature-library" aria-label={t("Saved signatures")} className="absolute inset-x-0 top-full z-50 mt-1 overflow-auto rounded-lg border border-foreground/15 bg-background p-3 shadow-lg" style={{ maxHeight: panelMaxHeight }}>
         <p className="mb-3 text-sm text-foreground/70">{isSignedIn ? t("Saved signatures stay in your account for your next visit. Tap one, then tap the document to place it.") : t("Sign in to access your saved signatures. You can still type or upload a signature below.")}</p>
@@ -523,12 +547,12 @@ function SigningEditor() {
         onPointerCancel={() => { panRef.current = null; }}>
         <div className="relative inline-block min-w-fit">
           <PdfViewer onFields={setDetectedFields} onSize={handlePdfSize} onMeta={({ numPages }) => setNumPages(numPages)} page={page} scale={scale} />
-          {pdfSize && pdfReady && <DocumentFillLayer scale={scale} pdfSize={pdfSize} page={page} activeTool={activeTool === "draw" ? "select" : activeTool}
+          {pdfSize && pdfReady && <DocumentFillLayer scale={scale} pdfSize={pdfSize} page={page} activeTool={activeTool === "draw" ? "select" : activeTool} signingActive={activeTool === "draw"}
             sigDataUrl={sigDataUrl} signaturePlaced={signaturePlaced && signaturePage === page} signaturePosition={pos} signatureSize={signatureSize} signatureRotation={signatureRotation}
             detectedFields={detectedFields} onFieldPlaced={placeDetectedField} textElements={textElements} onToolPlaced={handleToolPlaced} onSignaturePositionChange={setPos} onSignatureSizeChange={setSignatureSize} onSignatureRotationChange={setSignatureRotation} onTextElementsChange={setTextElements} onClearSignature={clearSignature} />}
           {pdfSize && pdfReady && <DocumentInkLayer size={pdfSize} scale={scale} page={page} enabled={activeTool === "draw"} strokes={inkStrokes} color={inkColor} penWidth={inkWidth}
-            onStroke={(stroke) => { setInkStrokes((current) => [...current, { ...stroke, groupId: inkGroupRef.current ?? undefined }]); setSaveInkMessage(null); }} onDrawingChange={setDrawing} />}
-          {pdfSize && pdfReady && activeTool === "select" && <InkSelectionLayer strokes={inkStrokes} page={page} scale={scale} size={pdfSize} selected={selectedInk} onSelect={setSelectedInk} onChange={(next) => { setInkStrokes(next); }} />}
+            onStroke={(stroke) => { setInkStrokes((current) => [...current, { ...stroke, groupId: inkGroupRef.current ?? undefined }]); setRedoInk([]); setSaveInkMessage(null); }} onDrawingChange={setDrawing} />}
+          {pdfSize && pdfReady && activeTool === "select" && <InkSelectionLayer strokes={inkStrokes} page={page} scale={scale} size={pdfSize} selected={selectedInk} onSelect={setSelectedInk} onChange={(next) => { setInkStrokes(next); setRedoInk([]); }} />}
         </div>
       </div>
       <div ref={footerRef} className="relative z-40 mt-2 shrink-0 border-t border-foreground/10 bg-background pt-3 pb-[env(safe-area-inset-bottom)]"><div className="mx-auto max-w-5xl">

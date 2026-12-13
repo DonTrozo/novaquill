@@ -329,3 +329,29 @@ test('a resized detected field exports a wrapped paragraph instead of the origin
   assert.match(extracted.stdout.replace(/\s+/g, ' '), /First paragraph contains enough words to wrap across several lines\. Second paragraph remains visible\./);
   assert.doesNotMatch(extracted.stdout, /Old widget value/);
 });
+
+test('completed paragraph and ink preserve classic PDF serialization and flattened form integrity', async () => {
+  const input = await PDFDocument.create();
+  const page = input.addPage([600, 800]);
+  page.drawText('Original document', { x: 50, y: 750 });
+  const field = input.getForm().createTextField('Name');
+  field.addToPage(page, { x: 50, y: 680, width: 200, height: 25 });
+  field.setText('Existing name');
+  const out = await buildSignedPdf({ pdfBytes: await input.save({useObjectStreams: true}), sigDataUrl: null, page: 1, x: 0, y: 0, width: 200, signatureHeight: 80, rotation: 0,
+    textElements: [{ id: 'text-paragraph', multiline: true, page: 1, x: 50, y: 200, width: 180, height: 120, fontSize: 12, text: 'A completed paragraph with multiple lines of text.\nAnother line.' }],
+    inkStrokes: [{ page: 1, points: [{ x: 60, y: 400 }, { x: 100, y: 420 }], color: '#111111', width: 2, viewport: { width: 600, height: 800 } }],
+    pdfViewportSizes: { 1: { width: 600, height: 800 } } });
+  const serialized = Buffer.from(out).toString('latin1');
+  assert.ok(serialized.startsWith('%PDF-'));
+  const offset = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(serialized)[1]);
+  assert.equal(serialized.slice(offset, offset + 4), 'xref');
+  assert.doesNotMatch(serialized, /\/Type\s*\/ObjStm/);
+  const reopened = await PDFDocument.load(out, { throwOnInvalidObject: true });
+  assert.equal(reopened.getPageCount(), 1);
+  assert.equal(reopened.getForm().getFields().length, 0);
+  const result = spawnSync('pdftotext', ['-', '-'], { input: Buffer.from(out), encoding: 'utf8' });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Original document/);
+  assert.match(result.stdout, /Existing name/);
+  assert.match(result.stdout.replace(/\s+/g, ' '), /A completed paragraph with multiple lines of text\. Another line\./);
+});

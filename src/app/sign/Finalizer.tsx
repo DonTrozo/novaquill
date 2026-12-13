@@ -72,6 +72,7 @@ export default function Finalizer({
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewState>(null);
   const [previewReady, setPreviewReady] = useState(false);
+  const [approvedDownload, setApprovedDownload] = useState<string | null>(null);
 
   const hasDrawableText = textElements.some((item) => item.fieldName || item.text.trim().length > 0);
   const canFinalize = Boolean(sigDataUrl) || hasDrawableText || inkStrokes.length > 0;
@@ -120,6 +121,7 @@ export default function Finalizer({
 
   function clearPreview() {
     setPreviewReady(false);
+    setApprovedDownload(null);
     setPreview((current) => {
       if (current?.url) URL.revokeObjectURL(current.url);
       return null;
@@ -142,7 +144,8 @@ export default function Finalizer({
     });
     const copy = new ArrayBuffer(out.byteLength);
     new Uint8Array(copy).set(out);
-    return new Blob([copy], { type: "application/pdf" });
+    const name = `completed-${file.name.replace(/\.pdf$/i, "")}.pdf`;
+    return new File([copy], name, { type: "application/pdf" });
   }
 
   async function onPreview() {
@@ -158,7 +161,8 @@ export default function Finalizer({
 
     try {
       const blob = await buildFinalPdfBlob();
-      const filename = `completed-${file!.name}`;
+      const filename = blob.name;
+      setApprovedDownload(null);
       const url = URL.createObjectURL(blob);
       setPreview((current) => {
         if (current?.url) URL.revokeObjectURL(current.url);
@@ -222,6 +226,9 @@ export default function Finalizer({
         chargedVersions.current.add(preview.creditKey);
         window.dispatchEvent(new Event("novaquill:usage-changed"));
       }
+      // Keep the existing download and expose a real user-activated link to the same
+      // approved PDF for browsers that cannot reliably download after an async request.
+      setApprovedDownload(preview.creditKey);
       downloadBlob(preview.blob, preview.filename);
       void clearSigningDraft().catch(() => {});
       const form = new FormData();
@@ -295,6 +302,7 @@ export default function Finalizer({
               <PdfDocumentPreview key={preview.url} blob={preview.blob} onReadyChange={setPreviewReady} />
             </div>
             <div data-preview-actions className="relative z-30 flex shrink-0 flex-col gap-2 border-t border-foreground/10 bg-background px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg sm:flex-row sm:items-center sm:justify-end">
+              {status === "authenticated" && previewReady && approvedDownload === preview.creditKey && <a href={preview.url} download={preview.filename} className="min-h-11 rounded-md border border-foreground/20 px-4 py-2 text-center text-sm">{t("Save PDF again")}</a>}
               {error && <p role="alert" className="text-sm text-red-600 sm:mr-auto">{t(error)} {error.includes("Upgrade to Pro") && <a href="/pricing" className="underline">{t("View Pro plans")}</a>}</p>}
               <button
                 type="button"

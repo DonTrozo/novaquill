@@ -100,13 +100,32 @@ export async function buildSignedPdf({ pdfBytes, sigDataUrl, page, x, y, width, 
       });
     }
 
-    try {
-      pdfDoc.getForm().flatten();
-    } catch {
-      // Ignore PDFs without AcroForm fields.
+    // Do not release a partially flattened form: native PDF viewers can
+    // interpret its remaining widgets differently from the in-app preview.
+    const form = pdfDoc.getForm();
+    if (form.getFields().length > 0) {
+      try {
+        form.flatten();
+      } catch {
+        throw new Error("Could not flatten the PDF form safely. No completed PDF was saved.");
+      }
+      if (form.getFields().length > 0) throw new Error("The completed PDF still contains interactive form fields.");
     }
 
-    // Classic cross-reference tables are readable by recipients whose PDF
-    // viewers cannot recover object streams written for some imported PDFs.
-    return pdfDoc.save({ useObjectStreams: false, addDefaultPage: false });
+    // Preserve the existing classic cross-reference format and vector content.
+    const output = await pdfDoc.save({ useObjectStreams: false, addDefaultPage: false });
+    // Verify the actual serialized bytes, rather than the pre-save document.
+    const header = new TextDecoder().decode(output.subarray(0, 8));
+    const tail = new TextDecoder().decode(output.subarray(Math.max(0, output.length - 1024)));
+    const match = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail);
+    const offset = match ? Number(match[1]) : -1;
+    if (!header.startsWith("%PDF-") || !Number.isSafeInteger(offset) || offset < 0 || offset >= output.length - 4 ||
+        new TextDecoder().decode(output.subarray(offset, offset + 4)) !== "xref") {
+      throw new Error("The completed PDF has an invalid file structure.");
+    }
+    const reopened = await PDFDocument.load(output, { updateMetadata: false, throwOnInvalidObject: true });
+    if (reopened.getPageCount() !== pages.length || reopened.getForm().getFields().length !== 0) {
+      throw new Error("The completed PDF failed its page or form integrity check.");
+    }
+    return output;
 }
